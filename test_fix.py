@@ -6,7 +6,7 @@ import os
 import sqlite3
 import tempfile
 
-from fix_pcloud_sync import fix_sync
+from fix_pcloud_sync import fix_sync, pcloud_running
 
 
 def test_fix_moves_task_and_dependents():
@@ -78,6 +78,14 @@ def test_no_stuck_tasks():
     print("no-task path ok")
 
 
+def test_pcloud_running_check():
+    # pgrep exists on this system; result just needs to be a bool either way
+    assert isinstance(pcloud_running(), bool)
+
+    print("running-check ok")
+
+
 if __name__ == "__main__":
     test_fix_moves_task_and_dependents()
     test_no_stuck_tasks()
+    test_pcloud_running_check()

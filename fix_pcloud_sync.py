@@ -1,6 +1,7 @@
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 
 DB_PATHS = [
@@ -74,7 +75,26 @@ def fix_sync(db_path):
             conn.close()
 
 
+def pcloud_running():
+    """True if the pCloud desktop client is currently running."""
+    try:
+        out = subprocess.run(
+            ["pgrep", "-x", "pCloud"], capture_output=True, text=True
+        ).stdout
+    except FileNotFoundError:
+        return False  # Linux-style pgrep absent (e.g. macOS default PATH); skip check
+    return bool(out.strip())
+
+
 def main():
+    if pcloud_running():
+        print(
+            "pCloud is running. Quit it first (menu bar icon -> Quit), "
+            "then re-run.",
+            file=sys.stderr,
+        )
+        return 1
+
     db_path = next((p for p in DB_PATHS if os.path.exists(p)), None)
     if not db_path:
         print(f"pCloud database not found (tried: {', '.join(DB_PATHS)})", file=sys.stderr)
