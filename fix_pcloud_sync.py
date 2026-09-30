@@ -1,15 +1,26 @@
-import sqlite3
 import os
-import time
-from typing import Optional
+import shutil
+import sqlite3
+import sys
+
+DB_PATHS = [
+    os.path.join(os.path.expanduser("~"), ".pcloud", "data.db"),
+    "data.db",
+]
+
 
 def fix_sync(db_path):
     """
     Fixes a stuck pCloud sync by moving the first problematic folder creation
     task to the end of the task queue.
+
+    Returns 0 on success (including "nothing to do"), 1 on error.
     """
     conn = None
     try:
+        shutil.copy2(db_path, db_path + ".bak")
+        print(f"Backup written to {db_path}.bak")
+
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
 
@@ -19,8 +30,7 @@ def fix_sync(db_path):
 
         if not result or result[0] is None:
             print("No stuck folder creation tasks found.")
-
-            return
+            return 0
 
         stuck_task_id = result[0]
         print(f"Found stuck task with ID: {stuck_task_id}")
@@ -31,103 +41,48 @@ def fix_sync(db_path):
         new_task_id = max_id + 1
         print(f"Current maximum task ID is: {max_id}. New ID will be: {new_task_id}")
 
-        # Move the stuck task to the end of the queue
+        # Move the stuck task to the end of the queue, keeping dependents
+        # (fstaskdepend, fstaskfileid, fstaskupload) pointing at the same task
         print(f"Moving task {stuck_task_id} to the end of the queue (ID: {new_task_id})...")
         cursor.execute("UPDATE fstask SET id = ? WHERE id = ?", (new_task_id, stuck_task_id))
+        cursor.execute(
+            "UPDATE fstaskdepend SET fstaskid = ? WHERE fstaskid = ?",
+            (new_task_id, stuck_task_id),
+        )
+        cursor.execute(
+            "UPDATE fstaskdepend SET dependfstaskid = ? WHERE dependfstaskid = ?",
+            (new_task_id, stuck_task_id),
+        )
+        cursor.execute(
+            "UPDATE fstaskfileid SET fstaskid = ? WHERE fstaskid = ?",
+            (new_task_id, stuck_task_id),
+        )
+        cursor.execute(
+            "UPDATE fstaskupload SET fstaskid = ? WHERE fstaskid = ?",
+            (new_task_id, stuck_task_id),
+        )
         conn.commit()
 
         print("Task moved successfully.")
+        return 0
 
     except sqlite3.Error as e:
-        print(f"Database error: {e}")
-    except Exception as e:
-        print(f"An error occurred: {e}")
+        print(f"Database error: {e}", file=sys.stderr)
+        return 1
     finally:
         if conn:
-            cleanup_and_close(conn, db_path)
-
-def cleanup_and_close(conn: sqlite3.Connection, db_path: str) -> None:
-    """
-    Properly clean up SQLite WAL files by forcing a checkpoint and optionally
-    changing the journal mode before closing the connection.
-    
-    Args:
-        conn: The SQLite database connection to clean up and close.
-        db_path: The file path to the SQLite database.
-    """
-    try:
-        cursor = conn.cursor()
-        
-        # Get current journal mode
-        cursor.execute("PRAGMA journal_mode;")
-        journal_mode = cursor.fetchone()[0]
-        print(f"Current journal mode: {journal_mode}")
-        
-        # Force a checkpoint to ensure all WAL data is written to the main database file
-        cursor.execute("PRAGMA wal_checkpoint(FULL);")
-        checkpoint_result = cursor.fetchone()
-        print(f"Checkpoint result: {checkpoint_result}")
-        
-        # Optionally switch journal mode to DELETE to remove WAL files
-        # Uncomment the next line if you want to completely remove WAL files
-        # cursor.execute("PRAGMA journal_mode = DELETE;")
-        
-        # Get the actual database path from SQLite for extra robustness
-        # This ensures we get the correct path even if a relative path was provided
-        cursor.execute("PRAGMA database_list;")
-        db_info = cursor.fetchone()
-        if db_info and len(db_info) > 2:
-            # db_info[2] contains the file path of the main database
-            # Convert to absolute path to handle relative paths correctly
-            actual_db_path = os.path.abspath(db_info[2]) if db_info[2] else os.path.abspath(db_path)
-        else:
-            # Fallback to the provided path, converted to absolute
-            actual_db_path = os.path.abspath(db_path)
-        
-        # Close the connection
-        conn.close()
-        
-        # Check if WAL files still exist and wait for them to be cleaned up
-        # Use absolute path to ensure correct file references
-        wal_file = f"{actual_db_path}-wal"
-        shm_file = f"{actual_db_path}-shm"
-        
-        if os.path.exists(wal_file) or os.path.exists(shm_file):
-            print("Waiting for WAL files to be cleaned up...")
-            time.sleep(1)  # Give SQLite a moment to clean up
-            
-            # Check again
-            if os.path.exists(wal_file):
-                print(f"WAL file still exists: {wal_file}")
-            if os.path.exists(shm_file):
-                print(f"SHM file still exists: {shm_file}")
-        else:
-            print("WAL files cleaned up successfully.")
-            
-    except Exception as e:
-        print(f"Error during cleanup: {e}")
-        # Try to close the connection if it's still open
-        try:
             conn.close()
-        except sqlite3.ProgrammingError as pe:
-            # Silently ignore "Cannot operate on a closed database" errors
-            if "closed database" not in str(pe).lower():
-                print(f"Error closing connection: {pe}")
-        except Exception as ex:
-            # Log any other unexpected errors during close
-            print(f"Unexpected error closing connection: {ex}")
+
+
+def main():
+    db_path = next((p for p in DB_PATHS if os.path.exists(p)), None)
+    if not db_path:
+        print(f"pCloud database not found (tried: {', '.join(DB_PATHS)})", file=sys.stderr)
+        return 1
+
+    print(f"Using pCloud database at: {db_path}")
+    return fix_sync(db_path)
+
 
 if __name__ == "__main__":
-    import os
-    
-    # Use the pCloud database in the user's home directory
-    home_dir = os.path.expanduser("~")
-    pcloud_db_path = os.path.join(home_dir, ".pcloud", "data.db")
-    
-    if os.path.exists(pcloud_db_path):
-        print(f"Using pCloud database at: {pcloud_db_path}")
-        fix_sync(pcloud_db_path)
-    else:
-        print(f"pCloud database not found at: {pcloud_db_path}")
-        print("Falling back to local data.db file...")
-        fix_sync("data.db")
+    sys.exit(main())

@@ -152,3 +152,7 @@ cython_debug/
 
 # macOS
 .DS_Store
+# Local artifacts
+data.db
+*.bak
+.pi/

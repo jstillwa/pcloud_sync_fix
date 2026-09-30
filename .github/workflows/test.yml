@@ -27,6 +27,6 @@ jobs:
         pip install uv
         uv pip install --system -e .
 
-    - name: Run basic syntax check
+    - name: Run tests
       run: |
-        python -m py_compile fix_pcloud_sync.py
+        python test_fix.py
